@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Einkaufslisten – Familie</title>
+<meta name="robots" content="noindex, nofollow">
+<style>
+  :root { color-scheme: light dark; --bg:#fff; --fg:#222; --muted:#666; --acc:#2d7ef7; --border:#ddd; }
+  @media (prefers-color-scheme: dark){ :root{ --bg:#121212; --fg:#eee; --muted:#aaa; --border:#2a2a2a; } }
+  body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Ubuntu; background:var(--bg); color:var(--fg); margin:0; }
+  header{ padding:16px; border-bottom:1px solid var(--border); display:flex; gap:12px; align-items:center; flex-wrap:wrap;}
+  header h1{ font-size:18px; margin:0; }
+  main{ max-width:960px; margin:0 auto; padding:16px; display:grid; grid-template-columns:280px 1fr; gap:16px; }
+  .card{ border:1px solid var(--border); border-radius:10px; padding:12px; background:transparent; }
+  label{ font-size:12px; color:var(--muted); display:block; margin-bottom:6px;}
+  input, button { font:inherit; padding:10px 12px; border-radius:8px; border:1px solid var(--border); background:transparent; color:inherit; }
+  input{ width:100%; box-sizing:border-box; }
+  button.primary{ background:var(--acc); color:#fff; border: none; }
+  button.ghost{ background:transparent; }
+  .row{ display:flex; gap:8px; align-items:center; }
+  .stack{ display:flex; flex-direction:column; gap:10px;}
+  .lists{ display:flex; flex-direction:column; gap:6px; max-height:60vh; overflow:auto; padding-right:4px;}
+  .list-item{ padding:8px 10px; border:1px solid var(--border); border-radius:8px; display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .list-item.active{ outline:2px solid var(--acc); }
+  .list-item-name{ flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .items{ display:flex; flex-direction:column; gap:8px; }
+  .item{ display:flex; align-items:center; gap:8px; padding:8px; border:1px solid var(--border); border-radius:8px; }
+  .item.done .name{ text-decoration:line-through; color:var(--muted); }
+  .grow{ flex:1; }
+  .muted{ color:var(--muted); font-size:12px; }
+  .spacer{ flex:1; }
+  @media (max-width:800px){ main{ grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Familien‑Einkaufslisten</h1>
+  <div class="spacer"></div>
+  <div class="row" style="gap:6px">
+    <label for="familyCode" class="muted" style="margin:0">Familiencode</label>
+    <input id="familyCode" placeholder="z.B. BERGER2026" style="width:180px">
+    <button id="saveCode" class="primary">Verbinden</button>
+  </div>
+</header>
+
+<main>
+  <!-- Linke Spalte: Listen -->
+  <section class="card">
+    <div class="stack">
+      <div>
+        <label>Neue Liste</label>
+        <div class="row">
+          <input id="newListName" placeholder="z.B. Wochenend‑Einkauf">
+          <button id="addList" class="primary">Anlegen</button>
+        </div>
+      </div>
+      <div class="muted">Deine Listen</div>
+      <div id="lists" class="lists"></div>
+    </div>
+  </section>
+
+  <!-- Rechte Spalte: Einträge -->
+  <section class="card">
+    <div class="stack">
+      <div class="row">
+        <input id="renameListInput" class="grow" placeholder="Listenname bearbeiten" disabled>
+        <button id="renameListBtn" class="ghost" disabled>Umbenennen</button>
+        <button id="deleteListBtn" class="ghost" disabled>Liste löschen</button>
+      </div>
+      <div class="row">
+        <input id="newItemName" class="grow" placeholder="Neuer Eintrag (z.B. Milch)">
+        <button id="addItemBtn" class="primary">Hinzufügen</button>
+      </div>
+      <div id="items" class="items"></div>
+      <div class="muted" id="hint">Tipp: Oben Familiencode setzen, damit alle synchron sind.</div>
+    </div>
+  </section>
+</main>
+
+<!-- Firebase SDKs (Compat) -->
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+
+<script>
+// Firebase-Konfiguration (deine Werte sind eingesetzt)
+const firebaseConfig = {
+  apiKey: "AIzaSyCBasA2pxoF5J9uXfS_mVqyYuJ4_TlIHoA",
+  authDomain: "unsere-einkaufslisten.firebaseapp.com",
+  projectId: "unsere-einkaufslisten",
+  storageBucket: "unsere-einkaufslisten.firebasestorage.app",
+  messagingSenderId: "619298904937",
+  appId: "1:619298904937:web:e4b6a2322d394529777bf8"
+};
+
+// App initialisieren
+firebase.initializeApp(firebaseConfig);
+const auth = firebase.auth();
+const db = firebase.firestore();
+
+// UI-Referenzen
+const el = id => document.getElementById(id);
+const listsEl = el('lists');
+const itemsEl = el('items');
+const newListNameEl = el('newListName');
+const addListBtn = el('addList');
+const renameListInput = el('renameListInput');
+const renameListBtn = el('renameListBtn');
+const deleteListBtn = el('deleteListBtn');
+const newItemNameEl = el('newItemName');
+const addItemBtn = el('addItemBtn');
+const familyCodeEl = el('familyCode');
+const saveCodeBtn = el('saveCode');
+const hintEl = el('hint');
+
+let state = {
+  uid: null,
+  familyCode: localStorage.getItem('familyCode') || '',
+  lists: [],
+  activeListId: null,
+  unsubLists: null,
+  unsubItems: null
+};
+familyCodeEl.value = state.familyCode;
+
+function familyPath() {
+  if (!state.familyCode) return null;
+  return db.collection('families').doc(state.familyCode);
+}
+function listsCol() {
+  const fam = familyPath(); if (!fam) return null;
+  return fam.collection('lists');
+}
+function itemsCol(listId) {
+  const fam = familyPath(); if (!fam) return null;
+  return fam.collection('lists').doc(listId).collection('items');
+}
+
+function setActiveList(id) {
+  state.activeListId = id;
+  renderLists();
+  loadItems();
+}
+
+function renderLists() {
+  listsEl.innerHTML = '';
+  state.lists.forEach(l => {
+    const div = document.createElement('div');
+    div.className = 'list-item' + (l.id === state.activeListId ? ' active':'');
+    const name = document.createElement('div');
+    name.className = 'list-item-name';
+    name.textContent = l.name || '(ohne Titel)';
+    const right = document.createElement('div');
+    right.className = 'row';
+    const openBtn = document.createElement('button');
+    openBtn.textContent = 'Öffnen';
+    openBtn.className = 'ghost';
+    openBtn.onclick = () => setActiveList(l.id);
+    right.appendChild(openBtn);
+    div.appendChild(name);
+    div.appendChild(right);
+    listsEl.appendChild(div);
+  });
+
+  const active = state.lists.find(l => l.id === state.activeListId);
+  const hasActive = !!active;
+  renameListInput.disabled = !hasActive;
+  renameListBtn.disabled = !hasActive;
+  deleteListBtn.disabled = !hasActive;
+  renameListInput.value = hasActive ? active.name : '';
+}
+
+function renderItems(items) {
+  itemsEl.innerHTML = '';
+  items.forEach(it => {
+    const row = document.createElement('div');
+    row.className = 'item' + (it.done ? ' done' : '');
+    const chk = document.createElement('input');
+    chk.type = 'checkbox';
+    chk.checked = !!it.done;
+    chk.onchange = async () => {
+      const col = itemsCol(state.activeListId);
+      await col.doc(it.id).update({ done: chk.checked, updatedAt: Date.now() });
+    };
+    const name = document.createElement('div');
+    name.className = 'name grow';
+    name.textContent = it.name;
+
+    const del = document.createElement('button');
+    del.textContent = 'Entfernen';
+    del.className = 'ghost';
+    del.onclick = async () => {
+      const col = itemsCol(state.activeListId);
+      await col.doc(it.id).delete();
+    };
+
+    row.appendChild(chk);
+    row.appendChild(name);
+    row.appendChild(del);
+    itemsEl.appendChild(row);
+  });
+}
+
+async function ensureAuth() {
+  const userCred = await auth.signInAnonymously();
+  state.uid = userCred.user.uid;
+}
+
+function unsubscribeAll() {
+  if (state.unsubItems) { state.unsubItems(); state.unsubItems = null; }
+  if (state.unsubLists) { state.unsubLists(); state.unsubLists = null; }
+}
+
+function subscribeLists() {
+  unsubscribeAll();
+  const col = listsCol();
+  if (!col) { state.lists = []; renderLists(); return; }
+  state.unsubLists = col.orderBy('createdAt','asc').onSnapshot(snap => {
+    state.lists = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    if (!state.activeListId && state.lists[0]) state.activeListId = state.lists[0].id;
+    renderLists();
+    loadItems();
+  });
+}
+
+function loadItems() {
+  if (state.unsubItems) { state.unsubItems(); state.unsubItems = null; }
+  if (!state.activeListId) { itemsEl.innerHTML = '<div class="muted">Keine Liste ausgewählt.</div>'; return; }
+  const col = itemsCol(state.activeListId);
+  if (!col) { itemsEl.innerHTML = '<div class="muted">Familiencode fehlt.</div>'; return; }
+  state.unsubItems = col.orderBy('createdAt','asc').onSnapshot(snap => {
+    const items = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    renderItems(items);
+  });
+}
+
+addListBtn.onclick = async () => {
+  const name = (newListNameEl.value || '').trim();
+  if (!name) return;
+  const col = listsCol();
+  if (!col) return alert('Bitte zuerst Familiencode verbinden.');
+  const ref = await col.add({ name, createdAt: Date.now(), updatedAt: Date.now() });
+  newListNameEl.value = '';
+  setActiveList(ref.id);
+};
+
+renameListBtn.onclick = async () => {
+  if (!state.activeListId) return;
+  const name = (renameListInput.value || '').trim();
+  if (!name) return;
+  const col = listsCol(); if (!col) return;
+  await col.doc(state.activeListId).update({ name, updatedAt: Date.now() });
+};
+
+deleteListBtn.onclick = async () => {
+  if (!state.activeListId) return;
+  if (!confirm('Diese Liste wirklich löschen?')) return;
+  const col = listsCol(); if (!col) return;
+  const itemsSnap = await itemsCol(state.activeListId).get();
+  const batch = db.batch();
+  itemsSnap.forEach(doc => batch.delete(doc.ref));
+  await batch.commit();
+  await col.doc(state.activeListId).delete();
+  state.activeListId = null;
+};
+
+addItemBtn.onclick = async () => {
+  if (!state.activeListId) return;
+  const name = (newItemNameEl.value || '').trim();
+  if (!name) return;
+  const col = itemsCol(state.activeListId); if (!col) return;
+  await col.add({ name, done:false, createdAt: Date.now(), updatedAt: Date.now() });
+  newItemNameEl.value = '';
+};
+
+saveCodeBtn.onclick = () => {
+  const code = (familyCodeEl.value || '').trim();
+  if (!code) return alert('Bitte Familiencode eingeben (z.B. BERGER2026).');
+  localStorage.setItem('familyCode', code);
+  state.familyCode = code;
+  hintEl.textContent = 'Verbunden mit Familiencode: ' + code;
+  subscribeLists();
+};
+
+// Enter‑Taste für Komfort
+[newListNameEl, renameListInput, newItemNameEl, familyCodeEl].forEach(inp=>{
+  inp.addEventListener('keydown', e=>{
+    if(e.key === 'Enter'){
+      if(inp===newListNameEl) addListBtn.click();
+      if(inp===renameListInput) renameListBtn.click();
+      if(inp===newItemNameEl) addItemBtn.click();
+      if(inp===familyCodeEl) saveCodeBtn.click();
+    }
+  });
+});
+
+// Start
+(async function init(){
+  await ensureAuth();
+  if (state.familyCode) {
+    hintEl.textContent = 'Verbunden mit Familiencode: ' + state.familyCode;
+    subscribeLists();
+  } else {
+    renderLists();
+    itemsEl.innerHTML = '<div class="muted">Gib oben euren Familiencode ein und klicke „Verbinden“.</div>';
+  }
+})();
+</script>
+</body>
+</html>
