@@ -151,6 +151,8 @@ function renderLists() {
     const name = document.createElement('div');
     name.className = 'list-item-name';
     name.textContent = l.name || '(ohne Titel)';
+    
+    div.onclick = () => setActiveList(l.id);
     const right = document.createElement('div');
     right.className = 'row';
     const openBtn = document.createElement('button');
