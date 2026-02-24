@@ -138,6 +138,11 @@ function itemsCol(listId) {
 }
 
 function setActiveList(id) {
+  alert('setActiveList: ' + id);   // ← nur zum Testen
+  state.activeListId = id;
+  renderLists();
+  loadItems();
+}
   state.activeListId = id;
   renderLists();
   loadItems();
